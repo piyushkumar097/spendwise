@@ -12,7 +12,7 @@
 
 const SpendWiseConfig = {
   // Application Versioning (Used for safe data migrations)
-  APP_VERSION: '1.1.0',
+  APP_VERSION: '1.2.0',
   APP_NAME: 'SpendWise',
   APP_SUBTITLE: 'Personal Expense and Budget Visualizer',
   PROJECT_CODE: 'Innovation Lab Project No. 32',

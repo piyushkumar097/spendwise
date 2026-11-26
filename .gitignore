@@ -1,0 +1,9 @@
+﻿.env
+.env.local
+.env.*
+!.env.example
+
+.vercel/
+node_modules/
+
+client_secret_*.json

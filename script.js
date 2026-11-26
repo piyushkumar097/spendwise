@@ -2,7 +2,7 @@
  * ==============================================================================
  * SPENDWISE – CORE APPLICATION CONTROLLER (script.js)
  * University Innovation Lab Project No. 32
- * Version: 1.1.0
+ * Version: 1.2.0
  * 
  * ARCHITECTURE OVERVIEW FOR DEVELOPERS:
  * 1. SpendWiseConfig        - Central global configuration & defaults (from config.js)
@@ -25,7 +25,7 @@ const Config = (function () {
     return SpendWiseConfig;
   }
   return {
-    APP_VERSION: '1.1.0',
+    APP_VERSION: '1.2.0',
     STORAGE_KEYS: {
       DATA: 'spendwise_app_data_v1',
       THEME: 'spendwise_theme_pref',
@@ -54,90 +54,14 @@ const Config = (function () {
 // MODULE 2: STATE & STORAGE MANAGEMENT (Versioned & Safe Migration)
 // ------------------------------------------------------------------------------
 const SpendWiseStorage = (function () {
-  let appState = {
-    version: Config.APP_VERSION,
-    expenses: [],
-    income: [],
-    monthlyBudgets: {},
-    categoryBudgets: {},
-    customCategories: [],
-    userPreferences: Object.assign({}, Config.DEFAULT_PREFERENCES)
-  };
+  let appState = createDefaultState();
+  let supabaseClient = null;
+  let activeUserId = null;
+  let persistenceQueue = Promise.resolve();
+  let onPersistenceError = () => {};
 
-  /**
-   * Loads state from localStorage with backward-compatible schema migration
-   */
-  function load() {
-    try {
-      const raw = localStorage.getItem(Config.STORAGE_KEYS.DATA);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-
-        // Safe migration: Merge existing data while preserving all user records
-        appState.expenses = Array.isArray(parsed.expenses) ? parsed.expenses : [];
-        appState.income = Array.isArray(parsed.income) ? parsed.income : [];
-        appState.monthlyBudgets = (typeof parsed.monthlyBudgets === 'object' && parsed.monthlyBudgets !== null) ? parsed.monthlyBudgets : {};
-        appState.categoryBudgets = (typeof parsed.categoryBudgets === 'object' && parsed.categoryBudgets !== null) ? parsed.categoryBudgets : {};
-        appState.customCategories = Array.isArray(parsed.customCategories) ? parsed.customCategories : [];
-        appState.userPreferences = Object.assign({}, Config.DEFAULT_PREFERENCES, parsed.userPreferences || {});
-        appState.version = Config.APP_VERSION;
-      }
-    } catch (err) {
-      console.warn('SpendWise: Error reading localStorage data. Initializing clean recovery state.', err);
-    }
-
-    // Remove records and budgets previously seeded by the demo setup, preserving user data.
-    const expenseCount = appState.expenses.length;
-    const incomeCount = appState.income.length;
-    appState.expenses = appState.expenses.filter(e => e.id !== 'demo_street_food_20261105');
-    appState.income = appState.income.filter(i => i.id !== 'demo_income_pocket_money_001');
-    let removedLegacyBudget = false;
-    const legacyDemoMonth = '2026-11';
-    const legacyCategoryCaps = {
-      'Food': 1500,
-      'Food and Snacks': 1500,
-      'Transportation': 800,
-      'Books and Stationery': 1000
-    };
-    if (appState.monthlyBudgets[legacyDemoMonth] === 4000) {
-      delete appState.monthlyBudgets[legacyDemoMonth];
-      removedLegacyBudget = true;
-    }
-    const savedLegacyCategoryCaps = appState.categoryBudgets[legacyDemoMonth];
-    if (savedLegacyCategoryCaps &&
-        Object.keys(savedLegacyCategoryCaps).length === Object.keys(legacyCategoryCaps).length &&
-        Object.keys(legacyCategoryCaps).every(category => savedLegacyCategoryCaps[category] === legacyCategoryCaps[category])) {
-      delete appState.categoryBudgets[legacyDemoMonth];
-      removedLegacyBudget = true;
-    }
-    if (expenseCount !== appState.expenses.length ||
-        incomeCount !== appState.income.length ||
-        removedLegacyBudget) {
-      save();
-    }
-
-    return appState;
-  }
-
-  /**
-   * Persists state to browser localStorage
-   */
-  function save() {
-    try {
-      localStorage.setItem(Config.STORAGE_KEYS.DATA, JSON.stringify(appState));
-      localStorage.setItem(Config.STORAGE_KEYS.VERSION, Config.APP_VERSION);
-    } catch (err) {
-      console.error('SpendWise: Failed to write state to localStorage', err);
-    }
-  }
-
-  function getState() {
-    return appState;
-  }
-
-  function resetToDefaults() {
-    localStorage.removeItem(Config.STORAGE_KEYS.DATA);
-    appState = {
+  function createDefaultState() {
+    return {
       version: Config.APP_VERSION,
       expenses: [],
       income: [],
@@ -146,14 +70,169 @@ const SpendWiseStorage = (function () {
       customCategories: [],
       userPreferences: Object.assign({}, Config.DEFAULT_PREFERENCES)
     };
-    return load();
+  }
+
+  function normalizeState(parsed) {
+    const source = parsed && typeof parsed === 'object' ? parsed : {};
+    return {
+      version: Config.APP_VERSION,
+      expenses: Array.isArray(source.expenses) ? source.expenses : [],
+      income: Array.isArray(source.income) ? source.income : [],
+      monthlyBudgets: source.monthlyBudgets && typeof source.monthlyBudgets === 'object' && !Array.isArray(source.monthlyBudgets)
+        ? source.monthlyBudgets
+        : {},
+      categoryBudgets: source.categoryBudgets && typeof source.categoryBudgets === 'object' && !Array.isArray(source.categoryBudgets)
+        ? source.categoryBudgets
+        : {},
+      customCategories: Array.isArray(source.customCategories) ? source.customCategories : [],
+      userPreferences: Object.assign({}, Config.DEFAULT_PREFERENCES, source.userPreferences || {})
+    };
+  }
+
+  function removeLegacyDemoData(target) {
+    const expenseCount = target.expenses.length;
+    const incomeCount = target.income.length;
+    target.expenses = target.expenses.filter(item => item.id !== 'demo_street_food_20261105');
+    target.income = target.income.filter(item => item.id !== 'demo_income_pocket_money_001');
+
+    const month = '2026-11';
+    const legacyCaps = {
+      'Food': 1500,
+      'Food and Snacks': 1500,
+      'Transportation': 800,
+      'Books and Stationery': 1000
+    };
+    let removedBudget = false;
+    if (target.monthlyBudgets[month] === 4000) {
+      delete target.monthlyBudgets[month];
+      removedBudget = true;
+    }
+
+    const savedCaps = target.categoryBudgets[month];
+    if (savedCaps &&
+        Object.keys(savedCaps).length === Object.keys(legacyCaps).length &&
+        Object.keys(legacyCaps).every(category => savedCaps[category] === legacyCaps[category])) {
+      delete target.categoryBudgets[month];
+      removedBudget = true;
+    }
+    return expenseCount !== target.expenses.length ||
+      incomeCount !== target.income.length ||
+      removedBudget;
+  }
+
+  function readLegacyData() {
+    const raw = localStorage.getItem(Config.STORAGE_KEYS.DATA);
+    if (!raw) return null;
+    return normalizeState(JSON.parse(raw));
+  }
+
+  function hasUserData(target) {
+    return target.expenses.length > 0 ||
+      target.income.length > 0 ||
+      Object.keys(target.monthlyBudgets).length > 0 ||
+      Object.keys(target.categoryBudgets).length > 0 ||
+      target.customCategories.length > 0 ||
+      target.userPreferences.userName !== Config.DEFAULT_PREFERENCES.userName ||
+      target.userPreferences.currency !== Config.DEFAULT_PREFERENCES.currency ||
+      target.userPreferences.studentMode !== Config.DEFAULT_PREFERENCES.studentMode ||
+      target.userPreferences.theme !== Config.DEFAULT_PREFERENCES.theme;
+  }
+
+  async function loadForUser(client, userId) {
+    if (!client || !userId) throw new Error('A signed-in Supabase user is required to load SpendWise data.');
+    supabaseClient = client;
+    activeUserId = userId;
+
+    const { data, error } = await supabaseClient
+      .from('spendwise_user_data')
+      .select('payload')
+      .eq('user_id', activeUserId)
+      .maybeSingle();
+    if (error) throw error;
+
+    if (data) {
+      appState = normalizeState(data.payload);
+      if (removeLegacyDemoData(appState)) await save();
+      return { exists: true, legacyData: null };
+    }
+
+    appState = createDefaultState();
+    let legacyData;
+    try {
+      legacyData = readLegacyData();
+    } catch (error) {
+      throw new Error(`Could not read the existing local SpendWise data: ${error.message}`);
+    }
+
+    if (legacyData && !hasUserData(legacyData)) legacyData = null;
+    return { exists: false, legacyData };
+  }
+
+  async function importLegacyData(legacyData) {
+    if (!activeUserId) throw new Error('A signed-in user is required to import local SpendWise data.');
+    appState = normalizeState(legacyData);
+    removeLegacyDemoData(appState);
+    await save();
+    return appState;
+  }
+
+  async function initializeFresh() {
+    appState = createDefaultState();
+    await save();
+    return appState;
+  }
+
+  function setPersistenceErrorHandler(handler) {
+    onPersistenceError = typeof handler === 'function' ? handler : () => {};
+  }
+
+  function save() {
+    if (!supabaseClient || !activeUserId) {
+      const error = new Error('SpendWise data cannot be saved without an authenticated Supabase session.');
+      onPersistenceError(error);
+      return Promise.reject(error);
+    }
+
+    const snapshot = JSON.parse(JSON.stringify(appState));
+    const ownerId = activeUserId;
+    const client = supabaseClient;
+    const pending = persistenceQueue.catch(() => {}).then(async () => {
+      const { error } = await client
+        .from('spendwise_user_data')
+        .upsert({
+          user_id: ownerId,
+          payload: snapshot,
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'user_id' });
+      if (error) throw error;
+    });
+
+    persistenceQueue = pending;
+    pending.catch(error => {
+      console.error('SpendWise: Failed to save data to Supabase.', error);
+      onPersistenceError(error);
+    });
+    return pending;
+  }
+
+  function getState() {
+    return appState;
+  }
+
+  function resetToDefaults() {
+    appState = createDefaultState();
+    save();
+    return appState;
   }
 
   return {
-    load,
+    loadForUser,
+    importLegacyData,
+    initializeFresh,
     save,
     getState,
-    resetToDefaults
+    resetToDefaults,
+    setPersistenceErrorHandler
   };
 })();
 
@@ -578,6 +657,14 @@ const SpendWiseApp = (function () {
   let activeMonth = '';
   let pendingConfirmAction = null;
   let previouslyFocusedElement = null;
+  let supabaseClient = null;
+  let authenticatedUser = null;
+  let activeLoadedUserId = null;
+  let activationPromise = null;
+  let appInitialized = false;
+  let rememberSession = true;
+  let isPasswordRecovery = false;
+  let authenticationFormsBound = false;
 
   // ----------------------------------------------------------------------------
   // HELPER FORMATTERS
@@ -721,9 +808,13 @@ const SpendWiseApp = (function () {
     const budgetStatus = SpendWiseCalculations.getBudgetStatus(usagePercent, monthlyBudget);
 
     // 2. Update Greeting & Date
-    const user = state.userPreferences.userName || 'Student';
+    const user = authenticatedUser
+      ? authenticatedUser.user_metadata?.full_name || authenticatedUser.user_metadata?.name || authenticatedUser.email?.split('@')[0] || 'Account'
+      : state.userPreferences.userName || 'Account';
     const headGreet = document.getElementById('headerUserName');
     if (headGreet) headGreet.textContent = user;
+    const userEmail = document.getElementById('headerUserEmail');
+    if (userEmail) userEmail.textContent = authenticatedUser?.email || '';
 
     const dateElem = document.getElementById('currentDateDisplay');
     if (dateElem) dateElem.textContent = formatDisplayDate(todayStr);
@@ -1962,7 +2053,6 @@ const SpendWiseApp = (function () {
   function setTheme(theme) {
     state.userPreferences.theme = theme;
     document.body.setAttribute('data-theme', theme);
-    localStorage.setItem(Config.STORAGE_KEYS.THEME, theme);
 
     const icon = document.getElementById('themeIcon');
     const themeButton = document.getElementById('themeToggleBtn');
@@ -1995,7 +2085,7 @@ const SpendWiseApp = (function () {
   function confirmResetData() {
     openConfirmModal(
       'Reset All Application Data',
-      'WARNING: This will erase all your expenses, income records, and category budgets in this browser. This cannot be undone!',
+      'WARNING: This will erase all expenses, income, budgets, and categories stored in your signed-in SpendWise account. This cannot be undone!',
       () => {
         state = SpendWiseStorage.resetToDefaults();
         populateCategoryDropdowns();
@@ -2128,13 +2218,492 @@ const SpendWiseApp = (function () {
   // ----------------------------------------------------------------------------
   // APPLICATION BOOTSTRAP
   // ----------------------------------------------------------------------------
+  function setAuthState(nextState) {
+    document.body.dataset.authState = nextState;
+    const loading = document.getElementById('authLoading');
+    if (loading) loading.hidden = nextState !== 'loading';
+    if (nextState === 'loading') {
+      document.querySelectorAll('.auth-view').forEach(view => { view.hidden = true; });
+      const message = document.getElementById('authMessage');
+      const error = document.getElementById('authSetupError');
+      if (message) message.hidden = true;
+      if (error) error.hidden = true;
+    }
+  }
+
+  function showAuthView(viewName) {
+    ['Login', 'Register', 'Forgot', 'Reset'].forEach(name => {
+      const view = document.getElementById(`authView${name}`);
+      if (view) view.hidden = name.toLowerCase() !== viewName;
+    });
+    const loading = document.getElementById('authLoading');
+    if (loading) loading.hidden = true;
+    const message = document.getElementById('authMessage');
+    if (message) message.hidden = true;
+    const setupError = document.getElementById('authSetupError');
+    if (setupError) setupError.hidden = true;
+    setAuthState('unauthenticated');
+  }
+
+  function showAuthMessage(messageText, kind = 'info') {
+    const message = document.getElementById('authMessage');
+    if (!message) return;
+    message.textContent = messageText;
+    message.dataset.kind = kind;
+    message.hidden = false;
+  }
+
+  function showAuthenticationError(error) {
+    const container = document.getElementById('authSetupError');
+    const text = document.getElementById('authSetupErrorText');
+    if (text) text.textContent = error?.message || 'SpendWise could not start securely. Please retry.';
+    if (container) container.hidden = false;
+    const signOutButton = document.getElementById('authSignOutButton');
+    if (signOutButton) signOutButton.hidden = !authenticatedUser;
+    setAuthState('error');
+  }
+
+  function getSupabaseAuth() {
+    if (!supabaseClient || !supabaseClient.auth) {
+      throw new Error('Supabase authentication is not initialized. Check the browser configuration and retry.');
+    }
+    return supabaseClient.auth;
+  }
+
+  function getSupabaseConfigHelp() {
+    if (window.location.protocol === 'file:') {
+      return 'SpendWise cannot load its secure configuration from a file URL. Add your Supabase URL and browser-safe anon/publishable key to .env.local, run `vercel.cmd dev` from the project root, and open the localhost URL.';
+    }
+    if (['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+      return 'For local development, add SUPABASE_URL and SUPABASE_ANON_KEY to .env.local, restart `vercel.cmd dev` from the project root, and open its localhost URL.';
+    }
+    return 'Set SUPABASE_URL and SUPABASE_ANON_KEY in the Vercel project environment, then redeploy.';
+  }
+
+  async function loadSupabaseBrowserConfig() {
+    if (window.location.protocol === 'file:') {
+      throw new Error(getSupabaseConfigHelp());
+    }
+
+    let response;
+    try {
+      response = await fetch('/api/config', { cache: 'no-store' });
+    } catch (error) {
+      throw new Error(`Could not reach the Supabase configuration endpoint. ${getSupabaseConfigHelp()}`);
+    }
+
+    let config;
+    try {
+      config = await response.json();
+    } catch (error) {
+      throw new Error(`The Supabase configuration endpoint returned an invalid response. ${getSupabaseConfigHelp()}`);
+    }
+
+    if (!response.ok) {
+      throw new Error(`${config.error || 'Supabase browser configuration is missing or invalid.'} ${getSupabaseConfigHelp()}`);
+    }
+    if (!config || typeof config.url !== 'string' || typeof config.anonKey !== 'string' || !config.url || !config.anonKey) {
+      throw new Error(`Supabase browser configuration is incomplete. ${getSupabaseConfigHelp()}`);
+    }
+    return config;
+  }
+
+  function setFormBusy(button, busy, idleText) {
+    if (!button) return;
+    button.disabled = busy;
+    button.textContent = busy ? 'Please wait…' : idleText;
+  }
+
+  function bindAuthenticationForms() {
+    if (authenticationFormsBound) return;
+    authenticationFormsBound = true;
+
+    document.querySelectorAll('[data-auth-view]').forEach(button => {
+      button.addEventListener('click', () => {
+        const view = button.getAttribute('data-auth-view');
+        if (view === 'forgot') {
+          const loginEmail = document.getElementById('loginEmail');
+          const forgotEmail = document.getElementById('forgotEmail');
+          if (loginEmail && forgotEmail) forgotEmail.value = loginEmail.value;
+        }
+        showAuthView(view);
+      });
+    });
+
+    document.querySelectorAll('[data-password-toggle]').forEach(button => {
+      button.addEventListener('click', () => {
+        const input = document.getElementById(button.getAttribute('data-password-toggle'));
+        if (!input) return;
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        button.textContent = showing ? 'Show' : 'Hide';
+        button.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+        button.setAttribute('aria-pressed', String(!showing));
+      });
+    });
+
+    const rememberCheckbox = document.getElementById('rememberSession');
+    if (rememberCheckbox) {
+      rememberSession = rememberCheckbox.checked;
+      rememberCheckbox.addEventListener('change', () => {
+        rememberSession = rememberCheckbox.checked;
+      });
+    }
+
+    const loginForm = document.getElementById('loginForm');
+    if (loginForm) {
+      loginForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = document.getElementById('loginSubmit');
+        setFormBusy(button, true, 'Sign in');
+        try {
+          const email = document.getElementById('loginEmail').value.trim();
+          const password = document.getElementById('loginPassword').value;
+          const { error } = await getSupabaseAuth().signInWithPassword({ email, password });
+          if (error) throw error;
+          showAuthMessage('Signed in. Loading your private data…', 'success');
+        } catch (error) {
+          showAuthMessage(error.message || 'Sign-in failed. Check your details and try again.', 'error');
+        } finally {
+          setFormBusy(button, false, 'Sign in');
+        }
+      });
+    }
+
+    const registerForm = document.getElementById('registerForm');
+    if (registerForm) {
+      registerForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = document.getElementById('registerSubmit');
+        const password = document.getElementById('registerPassword').value;
+        const confirmPassword = document.getElementById('registerPasswordConfirm').value;
+        if (password.length < 8) {
+          showAuthMessage('Use a password with at least 8 characters.', 'error');
+          return;
+        }
+        if (password !== confirmPassword) {
+          showAuthMessage('The passwords do not match.', 'error');
+          return;
+        }
+        setFormBusy(button, true, 'Create account');
+        try {
+          const fullName = document.getElementById('registerName').value.trim();
+          const email = document.getElementById('registerEmail').value.trim();
+          const { data, error } = await getSupabaseAuth().signUp({
+            email,
+            password,
+            options: {
+              data: { full_name: fullName },
+              emailRedirectTo: `${window.location.origin}/auth/callback`
+            }
+          });
+          if (error) throw error;
+          if (data.session) {
+            showAuthMessage('Account created. Loading your SpendWise account…', 'success');
+          } else {
+            showAuthMessage('Account created. Check your email to confirm your address, then sign in.', 'success');
+            showAuthView('login');
+            showAuthMessage('Account created. Check your email to confirm your address, then sign in.', 'success');
+          }
+        } catch (error) {
+          showAuthMessage(error.message || 'Account creation failed. Please try again.', 'error');
+        } finally {
+          setFormBusy(button, false, 'Create account');
+        }
+      });
+    }
+
+    const forgotForm = document.getElementById('forgotForm');
+    if (forgotForm) {
+      forgotForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = document.getElementById('forgotSubmit');
+        setFormBusy(button, true, 'Send reset link');
+        try {
+          const email = document.getElementById('forgotEmail').value.trim();
+          const { error } = await getSupabaseAuth().resetPasswordForEmail(email, {
+            redirectTo: `${window.location.origin}/auth/callback?auth=reset`
+          });
+          if (error) throw error;
+          showAuthMessage('If an account exists for that email, a password reset link is on its way.', 'success');
+        } catch (error) {
+          showAuthMessage(error.message || 'Could not send the reset email. Please try again.', 'error');
+        } finally {
+          setFormBusy(button, false, 'Send reset link');
+        }
+      });
+    }
+
+    const resetForm = document.getElementById('resetForm');
+    if (resetForm) {
+      resetForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = document.getElementById('resetSubmit');
+        const password = document.getElementById('resetPassword').value;
+        const confirmPassword = document.getElementById('resetPasswordConfirm').value;
+        if (password.length < 8 || password !== confirmPassword) {
+          showAuthMessage(password !== confirmPassword ? 'The passwords do not match.' : 'Use at least 8 characters.', 'error');
+          return;
+        }
+        setFormBusy(button, true, 'Update password');
+        try {
+          const { error } = await getSupabaseAuth().updateUser({ password });
+          if (error) throw error;
+          isPasswordRecovery = false;
+          window.history.replaceState({}, document.title, '/');
+          setAuthState('authenticated');
+          showToast('Password updated successfully.', 'success');
+        } catch (error) {
+          showAuthMessage(error.message || 'Could not update the password. Request a new reset link.', 'error');
+        } finally {
+          setFormBusy(button, false, 'Update password');
+        }
+      });
+    }
+
+    const googleButton = document.getElementById('googleLoginButton');
+    if (googleButton) {
+      googleButton.addEventListener('click', async () => {
+        googleButton.disabled = true;
+        try {
+          const { error } = await getSupabaseAuth().signInWithOAuth({
+            provider: 'google',
+            options: {
+              redirectTo: `${window.location.origin}/auth/callback`,
+              queryParams: { prompt: 'select_account' }
+            }
+          });
+          if (error) throw error;
+        } catch (error) {
+          googleButton.disabled = false;
+          showAuthMessage(error.message || 'Google sign-in could not be started.', 'error');
+        }
+      });
+    }
+
+    const logoutButton = document.getElementById('logoutButton');
+    if (logoutButton) {
+      logoutButton.addEventListener('click', async () => {
+        logoutButton.disabled = true;
+        try {
+          const { error } = await getSupabaseAuth().signOut();
+          if (error) throw error;
+        } catch (error) {
+          logoutButton.disabled = false;
+          showToast(error.message || 'Could not sign out. Please try again.', 'error');
+        }
+      });
+    }
+
+    const retryButton = document.getElementById('authRetryButton');
+    if (retryButton) {
+      retryButton.addEventListener('click', () => {
+        if (authenticatedUser) {
+          void activateAuthenticatedUser(authenticatedUser);
+        } else {
+          void startAuthentication();
+        }
+      });
+    }
+
+    const errorSignOutButton = document.getElementById('authSignOutButton');
+    if (errorSignOutButton) {
+      errorSignOutButton.addEventListener('click', async () => {
+        try {
+          const { error } = await getSupabaseAuth().signOut();
+          if (error) throw error;
+        } catch (error) {
+          const text = document.getElementById('authSetupErrorText');
+          if (text) text.textContent = `Could not sign out: ${error.message || 'Please retry.'}`;
+        }
+      });
+    }
+  }
+
+  function createSessionStorageAdapter() {
+    return {
+      getItem(key) {
+        return localStorage.getItem(key) || sessionStorage.getItem(key);
+      },
+      setItem(key, value) {
+        if (rememberSession) {
+          localStorage.setItem(key, value);
+          sessionStorage.removeItem(key);
+        } else {
+          sessionStorage.setItem(key, value);
+          localStorage.removeItem(key);
+        }
+      },
+      removeItem(key) {
+        localStorage.removeItem(key);
+        sessionStorage.removeItem(key);
+      }
+    };
+  }
+
+  function clearSearchState() {
+    [
+      'expenseSearchInput',
+      'incomeSearchInput',
+      'historySearchInput',
+      'settingsUserName'
+    ].forEach(id => {
+      const input = document.getElementById(id);
+      if (input) input.value = '';
+    });
+  }
+
+  async function activateAuthenticatedUser(user) {
+    if (!user) throw new Error('A signed-in Supabase user is required to load SpendWise.');
+    if (!supabaseClient) throw new Error('Supabase is not initialized; the private dashboard cannot be opened.');
+    if (activeLoadedUserId === user.id && appInitialized) {
+      authenticatedUser = user;
+      setAuthState('authenticated');
+      updateDashboard();
+      return;
+    }
+    if (activationPromise) {
+      await activationPromise.catch(() => {});
+      if (activeLoadedUserId === user.id && appInitialized) return;
+    }
+
+    activationPromise = (async () => {
+      setAuthState('loading');
+      authenticatedUser = user;
+      const loaded = await SpendWiseStorage.loadForUser(supabaseClient, user.id);
+      if (loaded.legacyData) {
+        const transactionCount = loaded.legacyData.expenses.length + loaded.legacyData.income.length;
+        const shouldImport = window.confirm(
+          `This browser has ${transactionCount} existing SpendWise transaction(s) and local budget/settings data. Import them into ${user.email || 'this account'}? The original browser data will be kept. Choose Cancel to start this account with a clean state.`
+        );
+        if (shouldImport) await SpendWiseStorage.importLegacyData(loaded.legacyData);
+        else await SpendWiseStorage.initializeFresh();
+      } else if (!loaded.exists) {
+        await SpendWiseStorage.initializeFresh();
+      }
+
+      state = SpendWiseStorage.getState();
+      activeMonth = getTodayString().substring(0, 7);
+      if (appInitialized) {
+        clearSearchState();
+        const currencySelect = document.getElementById('currencySelect');
+        if (currencySelect) currencySelect.value = state.userPreferences.currency;
+        syncStudentModeUI();
+        populateCategoryDropdowns();
+        setTheme(state.userPreferences.theme || 'light');
+        refreshAllViews();
+      } else {
+        init();
+        appInitialized = true;
+      }
+
+      activeLoadedUserId = user.id;
+      const emailElement = document.getElementById('headerUserEmail');
+      if (emailElement) emailElement.textContent = user.email || '';
+      setAuthState('authenticated');
+      if (isPasswordRecovery) {
+        showAuthView('reset');
+        window.history.replaceState({}, document.title, '/auth/callback?auth=reset');
+      } else if (window.location.pathname === '/auth/callback') {
+        window.history.replaceState({}, document.title, '/');
+      }
+    })();
+
+    try {
+      await activationPromise;
+    } finally {
+      activationPromise = null;
+    }
+  }
+
+  function showSignedOutState() {
+    activeLoadedUserId = null;
+    authenticatedUser = null;
+    state = null;
+    setAuthState('unauthenticated');
+    showAuthView('login');
+    const email = document.getElementById('loginEmail');
+    if (email && email.value) showAuthMessage('You have been signed out.', 'success');
+    if (appInitialized) window.location.replace('/');
+  }
+
+  async function startAuthentication() {
+    setAuthState('loading');
+    bindAuthenticationForms();
+    const setupError = document.getElementById('authSetupError');
+    if (setupError) setupError.hidden = true;
+    const signOutButton = document.getElementById('authSignOutButton');
+    if (signOutButton) signOutButton.hidden = true;
+    try {
+      if (!supabaseClient) {
+        const config = await loadSupabaseBrowserConfig();
+        if (!window.supabase || typeof window.supabase.createClient !== 'function') {
+          throw new Error('The Supabase browser SDK did not load. Check the network connection and reload.');
+        }
+
+        const client = window.supabase.createClient(config.url, config.anonKey, {
+          auth: {
+            persistSession: true,
+            autoRefreshToken: true,
+            detectSessionInUrl: true,
+            flowType: 'pkce',
+            storage: createSessionStorageAdapter()
+          }
+        });
+        if (!client || !client.auth || typeof client.auth.getSession !== 'function') {
+          throw new Error('The Supabase browser SDK could not initialize authentication. Verify the project URL and browser-safe anon/publishable key.');
+        }
+        supabaseClient = client;
+        SpendWiseStorage.setPersistenceErrorHandler(error => {
+          showToast(`Your change could not be saved to the cloud: ${error.message || 'Supabase error'}`, 'error');
+        });
+
+        getSupabaseAuth().onAuthStateChange((event, session) => {
+          if (event === 'PASSWORD_RECOVERY') isPasswordRecovery = true;
+          if (event === 'SIGNED_OUT' || (!session && event === 'TOKEN_REFRESHED')) {
+            showSignedOutState();
+          } else if (session && ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED', 'PASSWORD_RECOVERY'].includes(event)) {
+            window.setTimeout(() => {
+              activateAuthenticatedUser(session.user).catch(showAuthenticationError);
+            }, 0);
+          }
+        });
+      }
+
+      const query = new URLSearchParams(window.location.search);
+      const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const callbackError = query.get('error_description') || hash.get('error_description');
+      if (callbackError) {
+        showAuthView('login');
+        showAuthMessage(callbackError, 'error');
+        window.history.replaceState({}, document.title, '/');
+        return;
+      }
+      isPasswordRecovery = query.get('auth') === 'reset' || query.get('type') === 'recovery' || hash.get('type') === 'recovery';
+
+      const { data, error } = await getSupabaseAuth().getSession();
+      if (error) throw error;
+      if (data.session) {
+        await activateAuthenticatedUser(data.session.user);
+      } else {
+        showAuthView('login');
+        if (isPasswordRecovery) {
+          showAuthMessage('The password reset link is invalid or expired. Request a new link.', 'error');
+          isPasswordRecovery = false;
+        }
+      }
+    } catch (error) {
+      showAuthenticationError(error);
+    }
+  }
+
   function init() {
-    // 1. Initialize Storage and Load State
-    state = SpendWiseStorage.load();
+    // State is loaded from the authenticated user's Supabase row before app initialization.
+    state = SpendWiseStorage.getState();
     activeMonth = getTodayString().substring(0, 7);
 
     // 2. Initialize Theme
-    const savedTheme = localStorage.getItem(Config.STORAGE_KEYS.THEME) || state.userPreferences.theme || 'light';
+    const savedTheme = state.userPreferences.theme || 'light';
     setTheme(savedTheme);
 
     // 3. Initialize Currency Select
@@ -2234,10 +2803,14 @@ const SpendWiseApp = (function () {
     console.log(`SpendWise v${Config.APP_VERSION} initialized successfully.`);
   }
 
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) window.location.reload();
+  });
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
+    document.addEventListener('DOMContentLoaded', startAuthentication);
   } else {
-    init();
+    startAuthentication();
   }
 
   // Public Interface for Inline Handlers & External Modules

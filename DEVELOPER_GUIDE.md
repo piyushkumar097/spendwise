@@ -32,7 +32,10 @@ SpendWise/
 ├── config.js            <-- Central Configuration: Constants, categories, currencies, and app defaults
 ├── index.html           <-- Structure: Semantic markup, accessible forms, modal dialogs, and tabs
 ├── style.css            <-- Styling: Design tokens (CSS variables), light/dark themes, responsive layouts
-├── script.js            <-- Logic Engine: Calculations, localStorage persistence, Chart.js, and UI events
+├── script.js            <-- Logic Engine: Auth-gated UI, calculations, Supabase persistence, Chart.js
+├── api/config.js        <-- Browser-safe Supabase config from Vercel environment variables
+├── supabase/migrations/ <-- User-owned cloud storage and Row Level Security
+├── vercel.json          <-- OAuth callback rewrite
 ├── DEVELOPER_GUIDE.md   <-- This guide: Maintenance, feature expansion, and debugging instructions
 └── README.md            <-- University Project Report: Academic documentation and team roles
 ```
@@ -196,32 +199,28 @@ All charting code is managed by the `SpendWiseCharts` module in [`script.js`](fi
 
 ---
 
-## 9. Safe Data Migration & Versioning (Never Lose User Data)
+## 9. Authentication, Cloud Storage & Safe Local Import
 
 When releasing a new version of SpendWise, you must ensure that users who have already saved expenses do not lose their records.
 
-### How SpendWise Protects Data:
-In [`script.js`](file:///c:/Users/p1622/OneDrive/Documents/SpendWise/script.js), `SpendWiseStorage.load()` checks existing data:
-```javascript
-const raw = localStorage.getItem(Config.STORAGE_KEYS.DATA);
-if (raw) {
-  const parsed = JSON.parse(raw);
-  // Preserves existing user arrays and objects:
-  appState.expenses = Array.isArray(parsed.expenses) ? parsed.expenses : [];
-  appState.income = Array.isArray(parsed.income) ? parsed.income : [];
-  appState.monthlyBudgets = parsed.monthlyBudgets || {};
-  appState.categoryBudgets = parsed.categoryBudgets || {};
-  appState.userPreferences = Object.assign({}, Config.DEFAULT_PREFERENCES, parsed.userPreferences || {});
-}
-```
+SpendWise uses Supabase Auth for Google and email/password sign-in. Every signed-in user has one row in `public.spendwise_user_data`; its `user_id` references `auth.users(id)`, and its `payload` keeps the existing application state shape. The additive migration at `supabase/migrations/20261126000000_spendwise_user_data.sql` enables RLS and allows authenticated users to access only their own row. Do not disable RLS or add a service-role key to browser code.
 
-### Steps to Release a New Version:
-1. Increment `APP_VERSION` in [`config.js`](file:///c:/Users/p1622/OneDrive/Documents/SpendWise/config.js):
-   ```javascript
-   APP_VERSION: '1.2.0',
-   ```
-2. If you add a new property to transactions, update the object creation in `handleExpenseSubmit` or `handleIncomeSubmit`.
-3. Existing transactions in users' browsers will load seamlessly without reset!
+The browser reads `SUPABASE_URL` and `SUPABASE_ANON_KEY` from the Vercel Function at `api/config.js`. Set both as Vercel environment variables. The anon/publishable key is intended for browser use; service-role and Google client-secret credentials must remain private.
+
+For local development, put `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env.local`, then run `vercel.cmd dev` from the project root and open its localhost URL. The `/api/config` function reads Vercel-provided environment variables first and falls back to those two values in `.env.local` only in development; it never sends other environment variables to the browser. The endpoint accepts only an `sb_publishable_` key or a legacy anon JWT, and rejects secret/service-role keys. Opening `index.html` through `file://` or a static-only server cannot provide `/api/config`. Add `http://localhost:3000/auth/callback` to Supabase's redirect allow list when testing local OAuth. `.env.local` is ignored by Git.
+
+Do not keep Google OAuth client secrets in the application root or commit them. Vercel deployment ignores the existing root credential JSON file; if its OAuth secret has ever been committed or deployed, rotate it in Google Cloud and remove the credential from the repository history.
+
+Existing localStorage data at `spendwise_app_data_v1` is unassigned to an account. When a user has no cloud row, SpendWise asks before importing it into that signed-in account. Import does not delete or overwrite the local key. Review the selected account and retain a backup until cloud data has been verified.
+
+### OAuth and deployment
+1. Run the additive SQL migration in the existing Supabase project.
+2. Set the Supabase Site URL to `https://spendwise097.vercel.app` and allow `https://spendwise097.vercel.app/auth/callback`.
+3. Keep Google enabled in Supabase Auth and ensure its Google Cloud OAuth redirect points to the Supabase Auth callback URL shown by Supabase.
+4. Configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` in Vercel for each deployment environment and redeploy.
+5. Test sign-up, confirmation, login, Google callback, password reset, logout, session refresh, RLS, and importing old browser data.
+
+The dashboard and all existing calculations remain in [`script.js`](file:///c:/Users/p1622/OneDrive/Documents/SpendWise/script.js). Do not change those formulas while adding database fields or auth.
 
 ---
 
@@ -249,4 +248,4 @@ Before presenting your project or sharing it with users, verify:
 
 ---
 
-*SpendWise – Innovation Lab Project No. 32 | Developer Maintenance Guide v1.1.0*
+*SpendWise – Innovation Lab Project No. 32 | Developer Maintenance Guide v1.2.0*
