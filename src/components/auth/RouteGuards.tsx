@@ -74,7 +74,7 @@ export function RequireAuth() {
 }
 
 export function RequireAdminRole({ allowedRoles = ['super_admin', 'admin', 'support_agent', 'analyst'] }: { allowedRoles?: AppRole[] }) {
-  const { status, role } = useAuth();
+  const { status, role, normalizedSchemaActive } = useAuth();
   const location = useLocation();
 
   if (status === 'loading') return <AuthLoadingScreen message="Verifying administrative permissions…" />;
@@ -85,7 +85,7 @@ export function RequireAdminRole({ allowedRoles = ['super_admin', 'admin', 'supp
   if (!allowedRoles.includes(role)) {
     return (
       <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: '1.5rem', background: 'var(--bg-canvas)' }}>
-        <Card padding="2rem" style={{ maxWidth: 480, width: '100%', display: 'grid', gap: '0.85rem' }}>
+        <Card padding="2rem" style={{ maxWidth: 520, width: '100%', display: 'grid', gap: '0.85rem' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-danger)', fontWeight: 700 }}>
             <Lock size={18} aria-hidden="true" />
             <span>403 · Administrative Access Restricted</span>
@@ -95,6 +95,14 @@ export function RequireAdminRole({ allowedRoles = ['super_admin', 'admin', 'supp
             Administrative routes are verified server-side via <code>public.user_roles</code>. Your current role is{' '}
             <code>{role}</code>.
           </p>
+          {!normalizedSchemaActive && (
+            <p className="t-caption" style={{ color: 'var(--color-warning)' }}>
+              The SaaS RBAC schema is not yet applied on the connected Supabase project. Apply{' '}
+              <code>supabase/migrations/20261127000000_spendwise_saas_platform.sql</code> and{' '}
+              <code>supabase/migrations/20261127000001_grant_owner_super_admin.sql</code> in the Supabase SQL Editor, and
+              set <code>SUPABASE_SERVICE_ROLE_KEY</code> on the server.
+            </p>
+          )}
           <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
             <a href="/app/dashboard" className="sw-btn sw-btn-primary">Return to Workspace</a>
             <a href="/" className="sw-btn sw-btn-outline">Home</a>

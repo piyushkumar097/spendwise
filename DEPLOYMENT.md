@@ -35,16 +35,23 @@ In Supabase Dashboard → **Authentication → URL Configuration**:
 
 ---
 
-## 4. Initialize the First Super Admin
+## 4. Initialize the Owner Super Admin (`lofi44764@gmail.com`)
 
-Regular users cannot self-promote to admin roles (enforced by RLS and server checks). After registering and confirming your own account, run in Supabase SQL Editor:
+Regular users cannot self-promote to admin roles (enforced by RLS and server checks). First ensure [`supabase/migrations/20261127000000_spendwise_saas_platform.sql`](./supabase/migrations/20261127000000_spendwise_saas_platform.sql) has been run and `lofi44764@gmail.com` has registered and verified their email (or signed in with Google OAuth). Then run [`supabase/migrations/20261127000001_grant_owner_super_admin.sql`](./supabase/migrations/20261127000001_grant_owner_super_admin.sql) or execute directly in Supabase SQL Editor:
 
 ```sql
 INSERT INTO public.user_roles (user_id, role)
 SELECT id, 'super_admin'
 FROM auth.users
-WHERE email = 'your-admin-email@example.com'
+WHERE lower(email) = 'lofi44764@gmail.com'
+  AND email_confirmed_at IS NOT NULL
 ON CONFLICT (user_id) DO UPDATE SET role = 'super_admin';
+
+-- Verify assignment:
+SELECT u.email, u.email_confirmed_at, r.role
+FROM public.user_roles r
+JOIN auth.users u ON u.id = r.user_id
+WHERE lower(u.email) = 'lofi44764@gmail.com';
 ```
 
 ---
