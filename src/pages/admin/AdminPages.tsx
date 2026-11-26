@@ -308,17 +308,19 @@ export function AdminUsersPage() {
       sortValue: (u) => u.role,
       render: (u) =>
         callerRole === 'super_admin' ? (
-          <select
+          <Select
             aria-label={`Role for ${u.email}`}
-            className="sw-select"
+            size="sm"
+            align="right"
+            minMenuWidth={160}
             value={u.role}
             onChange={(e) => void updateRole(u.id, e.target.value as AppRole)}
-            style={{ minHeight: 34, padding: '0.2rem 0.5rem', fontSize: '0.8rem', width: 'auto' }}
-          >
-            {['user', 'analyst', 'support_agent', 'admin', 'super_admin'].map((r) => (
-              <option key={r} value={r}>{r}</option>
-            ))}
-          </select>
+            style={{ width: 'auto', minHeight: 34 }}
+            options={['user', 'analyst', 'support_agent', 'admin', 'super_admin'].map((r) => ({
+              value: r,
+              label: r
+            }))}
+          />
         ) : (
           <Badge>{u.role}</Badge>
         )

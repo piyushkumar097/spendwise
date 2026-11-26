@@ -33,6 +33,7 @@ import {
 import { BrandLogo } from '../components/ui/BrandLogo';
 import { Button } from '../components/ui/Button';
 import { Dropdown, Popover } from '../components/ui/DropdownPopover';
+import { Select } from '../components/ui/FormControls';
 import { CommandPalette } from '../components/app/CommandPalette';
 import { TransactionModal } from '../components/app/TransactionModal';
 import { useAuth } from '../context/AuthContext';
@@ -313,9 +314,12 @@ export function AppLayout() {
               <span className="sw-hide-xs">Add Expense</span>
             </Button>
 
-            <select
+            <Select
               aria-label="Workspace display currency"
-              className="sw-select sw-hide-sm"
+              size="sm"
+              align="right"
+              minMenuWidth={210}
+              containerClassName="sw-hide-sm"
               value={workspace.userPreferences.currency}
               onChange={(e) => {
                 const code = e.target.value as CurrencyCode;
@@ -324,12 +328,12 @@ export function AppLayout() {
                   userPreferences: { ...prev.userPreferences, currency: code }
                 }), `Currency set to ${code}`);
               }}
-              style={{ width: 'auto', minHeight: 36, padding: '0.25rem 0.6rem', fontSize: '0.8rem', fontFamily: 'var(--font-mono)' }}
-            >
-              {Object.values(CURRENCIES).map((c) => (
-                <option key={c.code} value={c.code}>{c.symbol} {c.code}</option>
-              ))}
-            </select>
+              style={{ width: 'auto', minHeight: 36, fontFamily: 'var(--font-mono)' }}
+              options={Object.values(CURRENCIES).map((c) => ({
+                value: c.code,
+                label: `${c.symbol} ${c.code}`
+              }))}
+            />
 
             <Popover
               width={320}

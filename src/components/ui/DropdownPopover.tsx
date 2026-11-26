@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { computeFloatingPosition, type FloatingPosition } from '../../lib/floatingPosition';
 
 export interface DropdownItem {
   id: string;
@@ -18,82 +20,117 @@ export function Dropdown({
   align?: 'left' | 'right';
 }) {
   const [open, setOpen] = useState(false);
+  const [highlighted, setHighlighted] = useState(0);
+  const [position, setPosition] = useState<FloatingPosition | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const updatePosition = useCallback(() => {
+    if (!wrapRef.current) return;
+    setPosition(
+      computeFloatingPosition({
+        triggerRect: wrapRef.current.getBoundingClientRect(),
+        estimatedHeight: Math.min(items.length * 40 + 16, 280),
+        minWidth: 205,
+        matchTriggerWidth: false,
+        align
+      })
+    );
+  }, [align, items.length]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+    setHighlighted(0);
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
     const handleOutside = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      const target = e.target as Node | null;
+      if (target && !wrapRef.current?.contains(target) && !menuRef.current?.contains(target)) {
         setOpen(false);
       }
     };
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setHighlighted((h) => (h + 1) % items.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setHighlighted((h) => (h - 1 + items.length) % items.length);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setHighlighted(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setHighlighted(items.length - 1);
+      } else if (e.key === 'Enter' && items[highlighted]) {
+        e.preventDefault();
+        const chosen = items[highlighted];
+        setOpen(false);
+        chosen.onSelect();
+      }
     };
+    const handleViewport = () => updatePosition();
+
     document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleEsc);
+    window.addEventListener('keydown', handleKey, true);
+    window.addEventListener('resize', handleViewport);
+    window.addEventListener('scroll', handleViewport, true);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('keydown', handleKey, true);
+      window.removeEventListener('resize', handleViewport);
+      window.removeEventListener('scroll', handleViewport, true);
     };
-  }, [open]);
+  }, [highlighted, items, open, updatePosition]);
 
   return (
     <div ref={wrapRef} style={{ position: 'relative', display: 'inline-block' }}>
       <div onClick={() => setOpen((o) => !o)}>{trigger}</div>
-      {open && (
-        <div
-          role="menu"
-          style={{
-            position: 'absolute',
-            top: 'calc(100% + 6px)',
-            [align]: 0,
-            zIndex: 'var(--z-dropdown)',
-            minWidth: 200,
-            padding: '0.35rem',
-            background: 'var(--bg-elevated)',
-            border: '1px solid var(--border-subtle)',
-            borderRadius: 'var(--radius-md)',
-            boxShadow: 'var(--shadow-lg)'
-          }}
-        >
-          {items.map((item) => (
-            <button
-              key={item.id}
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                item.onSelect();
-              }}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.55rem',
-                padding: '0.55rem 0.7rem',
-                border: 'none',
-                borderRadius: 'var(--radius-sm)',
-                background: 'transparent',
-                color: item.danger ? 'var(--color-danger)' : 'var(--text-primary)',
-                fontSize: '0.85rem',
-                fontWeight: 500,
-                textAlign: 'left',
-                cursor: 'pointer'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = item.danger ? 'var(--color-danger-soft)' : 'var(--bg-subtle)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-              }}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {open &&
+        position &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            data-sw-floating-portal="true"
+            className="sw-select-menu"
+            style={{
+              top: position.top,
+              bottom: position.bottom,
+              left: position.left,
+              width: position.width,
+              maxHeight: position.maxHeight,
+              padding: '0.35rem'
+            }}
+          >
+            {items.map((item, idx) => (
+              <button
+                key={item.id}
+                role="menuitem"
+                type="button"
+                data-highlighted={idx === highlighted ? 'true' : undefined}
+                className={`sw-menu-item ${item.danger ? 'sw-menu-item-danger' : ''}`}
+                onMouseEnter={() => setHighlighted(idx)}
+                onClick={() => {
+                  setOpen(false);
+                  item.onSelect();
+                }}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -110,45 +147,81 @@ export function Popover({
   width?: number;
 }) {
   const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState<FloatingPosition | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const updatePosition = useCallback(() => {
+    if (!ref.current) return;
+    setPosition(
+      computeFloatingPosition({
+        triggerRect: ref.current.getBoundingClientRect(),
+        estimatedHeight: 320,
+        minWidth: width,
+        maxWidth: width,
+        matchTriggerWidth: false,
+        align,
+        offset: 8
+      })
+    );
+  }, [align, width]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node | null;
+      if (target && !ref.current?.contains(target) && !panelRef.current?.contains(target)) {
+        setOpen(false);
+      }
     };
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
+    const onViewport = () => updatePosition();
     document.addEventListener('mousedown', onDoc);
-    document.addEventListener('keydown', onEsc);
+    window.addEventListener('keydown', onEsc, true);
+    window.addEventListener('resize', onViewport);
+    window.addEventListener('scroll', onViewport, true);
     return () => {
       document.removeEventListener('mousedown', onDoc);
-      document.removeEventListener('keydown', onEsc);
+      window.removeEventListener('keydown', onEsc, true);
+      window.removeEventListener('resize', onViewport);
+      window.removeEventListener('scroll', onViewport, true);
     };
-  }, [open]);
+  }, [open, updatePosition]);
 
   return (
     <div ref={ref} style={{ position: 'relative', display: 'inline-block' }}>
       {trigger(open, () => setOpen((v) => !v))}
-      {open && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 'calc(100% + 8px)',
-            [align]: 0,
-            zIndex: 'var(--z-dropdown)',
-            width: `min(${width}px, calc(100vw - 1.5rem))`,
-            background: 'var(--bg-elevated)',
-            border: '1px solid var(--border-subtle)',
-            borderRadius: 'var(--radius-lg)',
-            boxShadow: 'var(--shadow-lg)',
-            overflow: 'hidden'
-          }}
-        >
-          {children(() => setOpen(false))}
-        </div>
-      )}
+      {open &&
+        position &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={panelRef}
+            data-sw-floating-portal="true"
+            className="sw-select-menu"
+            style={{
+              top: position.top,
+              bottom: position.bottom,
+              left: position.left,
+              width: position.width,
+              borderRadius: 'var(--radius-lg)'
+            }}
+          >
+            {children(() => setOpen(false))}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -172,7 +245,7 @@ export function Tooltip({ content, children }: { content: string; children: Reac
             bottom: 'calc(100% + 6px)',
             left: '50%',
             transform: 'translateX(-50%)',
-            zIndex: 'var(--z-dropdown)',
+            zIndex: 'var(--z-popover)',
             padding: '0.35rem 0.6rem',
             borderRadius: 'var(--radius-sm)',
             background: 'var(--text-primary)',
