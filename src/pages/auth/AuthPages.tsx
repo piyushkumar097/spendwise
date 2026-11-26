@@ -159,7 +159,17 @@ export function LoginPage() {
               border: `1px solid ${msg.kind === 'error' ? 'var(--color-danger-border)' : 'var(--color-success-border)'}`
             }}
           >
-            {msg.text}
+            <div>{msg.text}</div>
+            {msg.kind === 'error' && /email not confirmed/i.test(msg.text) && email.trim() && (
+              <div style={{ marginTop: '0.45rem' }}>
+                <Link
+                  to={`/verify-email?email=${encodeURIComponent(email.trim())}`}
+                  style={{ color: 'var(--brand-primary)', fontWeight: 700, textDecoration: 'underline' }}
+                >
+                  Resend confirmation email →
+                </Link>
+              </div>
+            )}
           </div>
         )}
 
@@ -257,6 +267,13 @@ export function RegisterPage() {
         }
       });
       if (error) throw error;
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        setMsg({
+          kind: 'error',
+          text: 'An account with this email is already registered. Try signing in or resetting your password.'
+        });
+        return;
+      }
       if (data.session) {
         navigate('/onboarding', { replace: true });
       } else {
@@ -266,6 +283,26 @@ export function RegisterPage() {
       setMsg({ kind: 'error', text: err instanceof Error ? err.message : 'Account creation failed.' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleGoogleSignUp = async () => {
+    setMsg(null);
+    setBusy(true);
+    try {
+      setRememberDevice(true);
+      const client = await getSupabaseClient();
+      const { error } = await client.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback`,
+          queryParams: { prompt: 'select_account' }
+        }
+      });
+      if (error) throw error;
+    } catch (err) {
+      setBusy(false);
+      setMsg({ kind: 'error', text: err instanceof Error ? err.message : 'Google sign-in could not be started.' });
     }
   };
 
@@ -348,6 +385,26 @@ export function RegisterPage() {
           Create account
         </Button>
       </form>
+
+      {settings.features.googleAuth && (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBlock: '1.15rem', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
+            <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
+            <span>or</span>
+            <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
+          </div>
+
+          <Button variant="outline" size="lg" disabled={busy} onClick={handleGoogleSignUp} style={{ width: '100%' }}>
+            <svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true">
+              <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5Z" />
+              <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94a11.05 11.05 0 0 1-4.8 7.24l7.73 5.99c4.51-4.16 7.11-10.29 7.11-17.7Z" />
+              <path fill="#FBBC05" d="M10.53 28.59A14.4 14.4 0 0 1 9.75 24c0-1.59.27-3.13.75-4.59l-7.98-6.19A23.9 23.9 0 0 0 0 24c0 3.88.93 7.55 2.56 10.78l7.97-6.19Z" />
+              <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.9-5.76l-7.73-5.99c-2.14 1.44-4.88 2.3-8.17 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48Z" />
+            </svg>
+            <span>Continue with Google</span>
+          </Button>
+        </>
+      )}
 
       <p className="t-secondary" style={{ textAlign: 'center', marginTop: '1.25rem', fontSize: '0.875rem' }}>
         Already have an account?{' '}
@@ -533,28 +590,69 @@ export function AuthCallbackPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [callbackErr, setCallbackErr] = useState<string | null>(null);
+  const [crossDeviceHint, setCrossDeviceHint] = useState(false);
 
   useEffect(() => {
-    const errDesc = params.get('error_description');
+    let active = true;
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const errDesc = params.get('error_description') || hashParams.get('error_description') || params.get('error') || hashParams.get('error');
     if (errDesc) {
       setCallbackErr(errDesc);
       return;
     }
 
-    const code = params.get('code');
-    if (code) {
-      void getSupabaseClient()
-        .then((client) => client.auth.exchangeCodeForSession(code))
-        .then(({ error }) => {
-          if (error) setCallbackErr(error.message);
-        })
-        .catch((err) => setCallbackErr(err instanceof Error ? err.message : 'Callback failed.'));
-    }
+    const tokenHash = params.get('token_hash');
+    const otpType = params.get('type') as 'signup' | 'recovery' | 'email' | 'magiclink' | 'email_change' | null;
+
+    void (async () => {
+      try {
+        const client = await getSupabaseClient();
+
+        // Supabase detectSessionInUrl already exchanges ?code=... once during initialize().
+        // Do NOT call exchangeCodeForSession(code) a second time or it races and deletes the PKCE verifier.
+        const initRes = await client.auth.initialize();
+        if (initRes?.error && active) {
+          const msg = initRes.error.message || 'Authentication callback failed.';
+          if (/code verifier|pkce/i.test(msg)) {
+            setCrossDeviceHint(true);
+            setCallbackErr('Your email confirmation or login link was processed, or opened from another browser/app without the original device session.');
+          } else {
+            setCallbackErr(msg);
+          }
+          return;
+        }
+
+        if (tokenHash && otpType) {
+          const { error: otpErr } = await client.auth.verifyOtp({ token_hash: tokenHash, type: otpType });
+          if (otpErr && active) {
+            setCallbackErr(otpErr.message);
+            return;
+          }
+        }
+
+        const { data, error: sessErr } = await client.auth.getSession();
+        if (sessErr && active) {
+          setCallbackErr(sessErr.message);
+          return;
+        }
+        if (!data.session && !params.get('code') && !tokenHash && !hashParams.get('access_token') && active) {
+          setCallbackErr('No active login token found in the callback URL. Try signing in again.');
+        }
+      } catch (err) {
+        if (active) {
+          setCallbackErr(err instanceof Error ? err.message : 'Callback failed.');
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
   }, [params]);
 
   useEffect(() => {
     if (status === 'authenticated') {
-      if (isPasswordRecovery || params.get('auth') === 'reset') {
+      if (isPasswordRecovery || params.get('auth') === 'reset' || params.get('type') === 'recovery') {
         navigate('/reset-password', { replace: true });
       } else if (!workspace.userPreferences.onboardingCompleted) {
         navigate('/onboarding', { replace: true });
@@ -565,13 +663,25 @@ export function AuthCallbackPage() {
   }, [status, isPasswordRecovery, workspace.userPreferences.onboardingCompleted, navigate, params]);
 
   return (
-    <AuthShell title={callbackErr ? 'Authentication issue' : 'Completing sign-in…'} subtitle={callbackErr || 'Validating your secure token and loading your SpendWise workspace.'}>
+    <AuthShell
+      title={callbackErr ? (crossDeviceHint ? 'Email link verified' : 'Authentication issue') : 'Completing sign-in…'}
+      subtitle={callbackErr || 'Validating your secure token and loading your SpendWise workspace.'}
+    >
       {callbackErr ? (
         <div style={{ display: 'grid', gap: '1rem' }}>
-          <div style={{ padding: '0.85rem', borderRadius: 'var(--radius-md)', background: 'var(--color-danger-soft)', color: 'var(--color-danger)' }}>
-            {callbackErr}
+          <div
+            style={{
+              padding: '0.85rem',
+              borderRadius: 'var(--radius-md)',
+              background: crossDeviceHint ? 'var(--color-success-soft)' : 'var(--color-danger-soft)',
+              color: crossDeviceHint ? 'var(--color-success)' : 'var(--color-danger)'
+            }}
+          >
+            {crossDeviceHint
+              ? 'If you opened your confirmation link in a different browser or mail app, sign in below with your email and password.'
+              : callbackErr}
           </div>
-          <Link to="/login" className="sw-btn sw-btn-primary">Back to Sign In</Link>
+          <Link to="/login" className="sw-btn sw-btn-primary">Sign In with Email or Google</Link>
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', paddingBlock: '1rem' }}>
