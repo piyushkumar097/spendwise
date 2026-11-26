@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Offline — SpendWise</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 1.5rem;
+      background: #0a0f1a;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      max-width: 440px;
+      background: #111827;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 16px;
+      padding: 2rem;
+      text-align: center;
+    }
+    h1 { margin: 0 0 0.75rem; font-size: 1.4rem; }
+    p { margin: 0 0 1.5rem; color: #cbd5e1; line-height: 1.55; font-size: 0.95rem; }
+    button {
+      padding: 0.7rem 1.25rem;
+      border-radius: 10px;
+      border: none;
+      background: #059669;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>You appear to be offline</h1>
+    <p>SpendWise does not silently discard or queue unverified financial transactions offline. Reconnect to sync safely with your cloud account.</p>
+    <button onclick="window.location.reload()">Try Again</button>
+  </div>
+</body>
+</html>

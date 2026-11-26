@@ -5,5 +5,9 @@
 
 .vercel/
 node_modules/
+dist/
+*.tsbuildinfo
+playwright-report/
+test-results/
 
 client_secret_*.json

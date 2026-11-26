@@ -1,0 +1,29 @@
+User-agent: *
+Allow: /
+Allow: /about
+Allow: /features
+Allow: /pricing
+Allow: /contact
+Allow: /faq
+Allow: /security
+Allow: /privacy-policy
+Allow: /terms-of-service
+Allow: /cookie-policy
+Allow: /disclaimer
+Allow: /financial-disclaimer
+Allow: /data-deletion
+Allow: /refund-policy
+Allow: /acceptable-use-policy
+
+Disallow: /app
+Disallow: /admin
+Disallow: /api
+Disallow: /auth
+Disallow: /login
+Disallow: /register
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /verify-email
+Disallow: /onboarding
+
+Sitemap: https://spendwise097.vercel.app/sitemap.xml
