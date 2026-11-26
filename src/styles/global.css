@@ -26,6 +26,11 @@ a {
   text-decoration: none;
 }
 
+code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 button, input, select, textarea {
   font: inherit;
   color: inherit;

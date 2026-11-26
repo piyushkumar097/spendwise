@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Lock } from 'lucide-react';
+import { Lock, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSystemSettings } from '../../context/SystemContext';
 import { Button } from '../ui/Button';
@@ -74,7 +75,8 @@ export function RequireAuth() {
 }
 
 export function RequireAdminRole({ allowedRoles = ['super_admin', 'admin', 'support_agent', 'analyst'] }: { allowedRoles?: AppRole[] }) {
-  const { status, role, normalizedSchemaActive } = useAuth();
+  const { status, user, role, normalizedSchemaActive, refreshRole } = useAuth();
+  const [checkingRole, setCheckingRole] = useState(false);
   const location = useLocation();
 
   if (status === 'loading') return <AuthLoadingScreen message="Verifying administrative permissions…" />;
@@ -84,26 +86,41 @@ export function RequireAdminRole({ allowedRoles = ['super_admin', 'admin', 'supp
 
   if (!allowedRoles.includes(role)) {
     return (
-      <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: '1.5rem', background: 'var(--bg-canvas)' }}>
-        <Card padding="2rem" style={{ maxWidth: 520, width: '100%', display: 'grid', gap: '0.85rem' }}>
+      <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: '1rem', background: 'var(--bg-canvas)' }}>
+        <Card padding="clamp(1.25rem, 4vw, 2rem)" style={{ maxWidth: 540, width: '100%', display: 'grid', gap: '0.85rem', minWidth: 0 }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-danger)', fontWeight: 700 }}>
             <Lock size={18} aria-hidden="true" />
             <span>403 · Administrative Access Restricted</span>
           </div>
           <h1 className="t-page">You do not have permission to view /admin</h1>
-          <p className="t-secondary">
-            Administrative routes are verified server-side via <code>public.user_roles</code>. Your current role is{' '}
-            <code>{role}</code>.
+          <p className="t-secondary" style={{ minWidth: 0 }}>
+            Administrative routes are verified server-side via <code>public.user_roles</code>. Signed in as{' '}
+            <code>{user?.email || 'current user'}</code> with role <code>{role}</code>.
           </p>
           {!normalizedSchemaActive && (
-            <p className="t-caption" style={{ color: 'var(--color-warning)' }}>
+            <p className="t-caption" style={{ color: 'var(--color-warning)', minWidth: 0 }}>
               The SaaS RBAC schema is not yet applied on the connected Supabase project. Apply{' '}
               <code>supabase/migrations/20261127000000_spendwise_saas_platform.sql</code> and{' '}
               <code>supabase/migrations/20261127000001_grant_owner_super_admin.sql</code> in the Supabase SQL Editor, and
               set <code>SUPABASE_SERVICE_ROLE_KEY</code> on the server.
             </p>
           )}
-          <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
+          <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+            <Button
+              variant="secondary"
+              loading={checkingRole}
+              leftIcon={<RefreshCw size={15} />}
+              onClick={async () => {
+                setCheckingRole(true);
+                try {
+                  await refreshRole();
+                } finally {
+                  setCheckingRole(false);
+                }
+              }}
+            >
+              Re-check Permissions
+            </Button>
             <a href="/app/dashboard" className="sw-btn sw-btn-primary">Return to Workspace</a>
             <a href="/" className="sw-btn sw-btn-outline">Home</a>
           </div>

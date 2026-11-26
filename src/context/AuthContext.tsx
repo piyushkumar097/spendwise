@@ -33,6 +33,7 @@ interface AuthContextValue {
   resetWorkspaceData: () => void;
   signOut: (scope?: 'local' | 'global') => Promise<void>;
   retryAuth: () => Promise<void>;
+  refreshRole: () => Promise<void>;
   clearPasswordRecoveryFlag: () => void;
 }
 
@@ -75,16 +76,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const res = await fetch('/api/account?action=role', {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store'
       });
       if (res.ok) {
         const data = await res.json();
         setRole((data?.role as AppRole) || 'user');
+        if (typeof data?.schemaApplied === 'boolean') {
+          schemaActiveRef.current = data.schemaApplied;
+          setNormalizedSchemaActive(data.schemaApplied);
+        }
       }
     } catch {
       setRole('user');
     }
   }, []);
+
+  const refreshRole = useCallback(async () => {
+    if (!supabase) return;
+    const { data } = await supabase.auth.getSession();
+    await loadRoleForToken(data.session?.access_token);
+  }, [loadRoleForToken, supabase]);
 
   const activateUser = useCallback(
     async (client: SupabaseClient, nextUser: User, accessToken?: string) => {
@@ -362,6 +374,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         resetWorkspaceData,
         signOut,
         retryAuth: boot,
+        refreshRole,
         clearPasswordRecoveryFlag: () => setIsPasswordRecovery(false)
       }}
     >

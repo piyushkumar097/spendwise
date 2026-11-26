@@ -192,12 +192,15 @@ module.exports = async function handler(req, res) {
       const prevRes = await supabaseRest(env, `user_roles?user_id=eq.${encodeURIComponent(targetUserId)}&select=role`, { useServiceRole: true });
       const prevRole = Array.isArray(prevRes.data) && prevRes.data[0]?.role ? prevRes.data[0].role : 'user';
 
-      await supabaseRest(env, 'user_roles', {
+      const upsertRes = await supabaseRest(env, 'user_roles?on_conflict=user_id', {
         method: 'POST',
         useServiceRole: true,
         headers: { Prefer: 'resolution=merge-duplicates' },
         body: { user_id: targetUserId, role: nextRole, assigned_by: caller.user.id }
       });
+      if (!upsertRes.ok) {
+        return res.status(500).json({ error: 'Failed to update user role in Supabase.' });
+      }
 
       await logAudit(env, caller.user.id, role, 'role.updated', 'user', targetUserId, { role: prevRole }, { role: nextRole });
       return res.status(200).json({ ok: true, role: nextRole });
@@ -220,11 +223,14 @@ module.exports = async function handler(req, res) {
       const prevRes = await supabaseRest(env, `profiles?user_id=eq.${encodeURIComponent(targetUserId)}&select=status`, { useServiceRole: true });
       const prevStatus = Array.isArray(prevRes.data) && prevRes.data[0]?.status ? prevRes.data[0].status : 'active';
 
-      await supabaseRest(env, `profiles?user_id=eq.${encodeURIComponent(targetUserId)}`, {
+      const statusRes = await supabaseRest(env, `profiles?user_id=eq.${encodeURIComponent(targetUserId)}`, {
         method: 'PATCH',
         useServiceRole: true,
         body: { status: nextStatus }
       });
+      if (!statusRes.ok) {
+        return res.status(500).json({ error: 'Failed to update user profile status.' });
+      }
 
       // Enforce suspension at Supabase Auth level too via ban_duration
       await fetch(`${env.supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(targetUserId)}`, {
@@ -299,11 +305,14 @@ module.exports = async function handler(req, res) {
         updated_at: new Date().toISOString()
       };
 
-      await supabaseRest(env, 'system_settings?id=eq.global', {
+      const saveSettingsRes = await supabaseRest(env, 'system_settings?id=eq.global', {
         method: 'PATCH',
         useServiceRole: true,
         body: patch
       });
+      if (!saveSettingsRes.ok) {
+        return res.status(500).json({ error: 'Failed to save platform settings in Supabase.' });
+      }
 
       await logAudit(env, caller.user.id, role, 'system_settings.updated', 'system_settings', 'global', prev, patch);
       return res.status(200).json({ ok: true });
@@ -319,11 +328,14 @@ module.exports = async function handler(req, res) {
       if (!ticketId || !['open', 'in_progress', 'resolved', 'closed'].includes(status)) {
         return res.status(400).json({ error: 'Valid ticketId and status required.' });
       }
-      await supabaseRest(env, `support_tickets?id=eq.${encodeURIComponent(ticketId)}`, {
+      const ticketRes = await supabaseRest(env, `support_tickets?id=eq.${encodeURIComponent(ticketId)}`, {
         method: 'PATCH',
         useServiceRole: true,
         body: { status, assigned_to: caller.user.id }
       });
+      if (!ticketRes.ok) {
+        return res.status(500).json({ error: 'Failed to update support ticket status.' });
+      }
       await logAudit(env, caller.user.id, role, 'support_ticket.updated', 'support_ticket', ticketId, null, { status });
       return res.status(200).json({ ok: true });
     }
